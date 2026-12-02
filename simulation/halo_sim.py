@@ -1,4 +1,4 @@
-"""Plant: the 13-state rocket. This module does not call the controller.
+"""Plant: the 14-state rocket (position, velocity, attitude quaternion, body rates, mass). This module does not call the controller.
 
 The runner stores the current command on `sim.command` before each integrator
 step. `update` only returns the derivative for the state it is given.
@@ -6,6 +6,8 @@ Vehicle numbers come from a params dict supplied by the notebook.
 """
 
 import numpy as np
+
+from simulation.quat import quat_mul, quat_normalize, quat_to_rotmat
 
 class RocketSim:
     def __init__(self, params : dict):
@@ -81,37 +83,50 @@ class RocketSim:
         return np.array([*(self.steady_wind + gust), 0.0])
 
     def update(self, t, state):
-        x, y, z, dx, dy, dz, phi, theta, psi, dphi, dtheta, dpsi, m = (state)
+        x, y, z, dx, dy, dz = state[0:6]
+        q = quat_normalize(state[6:10])
+        w = np.asarray(state[10:13], dtype=float)
+        m = state[13]
         P, gx, gy, f = self.command
 
         # Aerodynamic loads depend on velocity relative to the air. Preserve
         # ground-relative velocity for the position derivatives returned below.
-        ground_dx, ground_dy, ground_dz = dx, dy, dz
-        wind_x, wind_y, wind_z = self.wind_at(t)
-        dx, dy, dz = dx-wind_x, dy-wind_y, dz-wind_z
-        
+        v_air = np.array([dx, dy, dz]) - self.wind_at(t)
+
         dm = (-self.m_dot/self.T) * self.T * (1-P)
 
-        air_speed = np.sqrt(dx**2 + dy**2 + dz**2)
+        R = quat_to_rotmat(q)
+        body_axis = R[:, 2]
+        air_speed = np.sqrt(v_air @ v_air)
         if air_speed == 0:
             alpha = 0
         else:
-            body_axis_projection = (dx*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi)) + dy*(-np.sin(phi)*np.cos(psi) + np.sin(psi)*np.sin(theta)*np.cos(phi)) + dz*np.cos(phi)*np.cos(theta))/air_speed
-            alpha = np.arccos(np.clip(body_axis_projection, -1.0, 1.0))
+            alpha = np.arccos(np.clip(body_axis @ v_air / air_speed, -1.0, 1.0))
 
-        Ixx = (1/12) * m * (self.l ** 2)
-        Iyy = (1/12) * m * (self.l ** 2)
-        Izz = (1/2) * m * (self.r ** 2)
-        dIxx = (1/12) * dm * (self.l ** 2)
-        dIyy = (1/12) * dm * (self.l ** 2)
-        dIzz = (1/2) * dm * (self.r ** 2)
+        # Thrust acts along the gimballed nozzle axis, at the nozzle.
+        thrust_body = self.T * (1-P) * np.array([
+            np.sin(gy)*np.cos(gx), -np.sin(gx), np.cos(gy)*np.cos(gx)
+        ])
+        # Drag opposes the air velocity. Lift is along the part of the body
+        # axis normal to the air velocity, scaled by |v|^2 sin(alpha).
+        dyn = 0.5 * self.rho * self.S0
+        drag = -dyn * self.Cd0 * air_speed * v_air
+        lift = dyn * self.Cl0 * alpha * (body_axis * air_speed**2 - v_air * (v_air @ body_axis))
+        aero_world = drag + lift
+        aero_body = R.T @ aero_world
 
-        ddx = (-self.Cd0*self.S0*dx*self.rho*np.sqrt(dx**2 + dy**2 + dz**2) - self.Cl0*alpha*self.S0*self.rho*(dy*(dx*(-np.sin(phi)*np.cos(psi) + np.sin(psi)*np.sin(theta)*np.cos(phi)) - dy*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) - dz*(-dx*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi)))) - 2*self.T*(P - 1)*(((np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))*np.cos(gy) + np.sin(gy)*np.cos(psi)*np.cos(theta))*np.cos(gx) - (np.sin(phi)*np.sin(theta)*np.cos(psi) - np.sin(psi)*np.cos(phi))*np.sin(gx)))/(2*m)
-        ddy = (-self.Cd0*self.S0*dy*self.rho*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*self.S0*self.rho*(-dx*(-dx*(-np.sin(phi)*np.cos(psi) + np.sin(psi)*np.sin(theta)*np.cos(phi)) + dy*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) + dz*(-dy*np.cos(phi)*np.cos(theta) + dz*(-np.sin(phi)*np.cos(psi) + np.sin(psi)*np.sin(theta)*np.cos(phi)))) - 2*self.T*(P - 1)*((-(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi))*np.cos(gy) + np.sin(gy)*np.sin(psi)*np.cos(theta))*np.cos(gx) - (np.sin(phi)*np.sin(psi)*np.sin(theta) + np.cos(phi)*np.cos(psi))*np.sin(gx)))/(2*m)
-        ddz = (-self.Cd0*self.S0*dz*self.rho*np.sqrt(dx**2 + dy**2 + dz**2)/2 - self.Cl0*alpha*self.S0*self.rho*(dx*(-dx*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) - dy*(dy*np.cos(phi)*np.cos(theta) - dz*(-np.sin(phi)*np.cos(psi) + np.sin(psi)*np.sin(theta)*np.cos(phi))))/2 + self.T*(P - 1)*((np.sin(gy)*np.sin(theta) - np.cos(gy)*np.cos(phi)*np.cos(theta))*np.cos(gx) + np.sin(gx)*np.sin(phi)*np.cos(theta)) - self.g*m)/m
-        ddphi = (Ixx*Iyy*Izz**2*dtheta*(dphi*np.tan(theta) + dpsi/np.cos(theta)) + Ixx*Iyy*(Izz*(Ixx*(dphi - dpsi*np.sin(theta))*(dpsi*np.sin(phi)*np.cos(theta) + dtheta*np.cos(phi)) - Iyy*(dphi - dpsi*np.sin(theta))*(dpsi*np.sin(phi)*np.cos(theta) + dtheta*np.cos(phi)) - dIzz*(dpsi*np.cos(phi)*np.cos(theta) - dtheta*np.sin(phi))) + self.Tau0*f)*np.cos(phi)*np.tan(theta) - Ixx*Izz**2*(2*Ixx*(dphi - dpsi*np.sin(theta))*(dpsi*np.cos(phi)*np.cos(theta) - dtheta*np.sin(phi)) - 2*Izz*(dphi - dpsi*np.sin(theta))*(dpsi*np.cos(phi)*np.cos(theta) - dtheta*np.sin(phi)) + self.S0*self.dCoP*self.rho*((-self.Cd0*dx*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*(dy*(dx*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)) + dy*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) + dz*(-dx*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi)))))*np.cos(psi)*np.cos(theta) - (self.Cd0*dy*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*(dx*(dx*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)) + dy*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) + dz*(dy*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)))))*np.sin(psi)*np.cos(theta) + (self.Cd0*dz*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*(dx*(-dx*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) - dy*(dy*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)))))*np.sin(theta)) - 2*self.T*self.dNoz*(P - 1)*np.sin(gy)*np.cos(gx) + 2*dIyy*(dpsi*np.sin(phi)*np.cos(theta) + dtheta*np.cos(phi)))*np.sin(phi)*np.tan(theta)/2 + Iyy*Izz**2*(2*Iyy*(dpsi*np.sin(phi)*np.cos(theta) + dtheta*np.cos(phi))*(dpsi*np.cos(phi)*np.cos(theta) - dtheta*np.sin(phi)) - 2*Izz*(dpsi*np.sin(phi)*np.cos(theta) + dtheta*np.cos(phi))*(dpsi*np.cos(phi)*np.cos(theta) - dtheta*np.sin(phi)) - self.S0*self.dCoP*self.rho*(-(-self.Cd0*dx*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*(dy*(dx*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)) + dy*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) + dz*(-dx*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi)))))*(np.sin(phi)*np.sin(theta)*np.cos(psi) - np.sin(psi)*np.cos(phi)) + (self.Cd0*dy*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*(dx*(dx*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)) + dy*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) + dz*(dy*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)))))*(np.sin(phi)*np.sin(psi)*np.sin(theta) + np.cos(phi)*np.cos(psi)) + (self.Cd0*dz*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*(dx*(-dx*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) - dy*(dy*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)))))*np.sin(phi)*np.cos(theta)) + 2*self.T*self.dNoz*(P - 1)*np.sin(gx) - 2*dIxx*(dphi - dpsi*np.sin(theta)))/2)/(Ixx*Iyy*Izz**2)
-        ddtheta = (-Iyy*Izz**2*dphi*dpsi*np.cos(theta) - Iyy*(Izz*(Ixx*(dphi - dpsi*np.sin(theta))*(dpsi*np.sin(phi)*np.cos(theta) + dtheta*np.cos(phi)) - Iyy*(dphi - dpsi*np.sin(theta))*(dpsi*np.sin(phi)*np.cos(theta) + dtheta*np.cos(phi)) - dIzz*(dpsi*np.cos(phi)*np.cos(theta) - dtheta*np.sin(phi))) + self.Tau0*f)*np.sin(phi) - Izz**2*(2*Ixx*(dphi - dpsi*np.sin(theta))*(dpsi*np.cos(phi)*np.cos(theta) - dtheta*np.sin(phi)) - 2*Izz*(dphi - dpsi*np.sin(theta))*(dpsi*np.cos(phi)*np.cos(theta) - dtheta*np.sin(phi)) + self.S0*self.dCoP*self.rho*((-self.Cd0*dx*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*(dy*(dx*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)) + dy*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) + dz*(-dx*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi)))))*np.cos(psi)*np.cos(theta) - (self.Cd0*dy*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*(dx*(dx*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)) + dy*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) + dz*(dy*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)))))*np.sin(psi)*np.cos(theta) + (self.Cd0*dz*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*(dx*(-dx*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) - dy*(dy*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)))))*np.sin(theta)) - 2*self.T*self.dNoz*(P - 1)*np.sin(gy)*np.cos(gx) + 2*dIyy*(dpsi*np.sin(phi)*np.cos(theta) + dtheta*np.cos(phi)))*np.cos(phi)/2)/(Iyy*Izz**2)
-        ddpsi = (Iyy*Izz**2*dtheta*(dphi + dpsi*np.sin(theta)) + Iyy*(Izz*(Ixx*(dphi - dpsi*np.sin(theta))*(dpsi*np.sin(phi)*np.cos(theta) + dtheta*np.cos(phi)) - Iyy*(dphi - dpsi*np.sin(theta))*(dpsi*np.sin(phi)*np.cos(theta) + dtheta*np.cos(phi)) - dIzz*(dpsi*np.cos(phi)*np.cos(theta) - dtheta*np.sin(phi))) + self.Tau0*f)*np.cos(phi) - Izz**2*(2*Ixx*(dphi - dpsi*np.sin(theta))*(dpsi*np.cos(phi)*np.cos(theta) - dtheta*np.sin(phi)) - 2*Izz*(dphi - dpsi*np.sin(theta))*(dpsi*np.cos(phi)*np.cos(theta) - dtheta*np.sin(phi)) + self.S0*self.dCoP*self.rho*((-self.Cd0*dx*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*(dy*(dx*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)) + dy*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) + dz*(-dx*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi)))))*np.cos(psi)*np.cos(theta) - (self.Cd0*dy*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*(dx*(dx*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)) + dy*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) + dz*(dy*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)))))*np.sin(psi)*np.cos(theta) + (self.Cd0*dz*np.sqrt(dx**2 + dy**2 + dz**2) + self.Cl0*alpha*(dx*(-dx*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.sin(psi) + np.sin(theta)*np.cos(phi)*np.cos(psi))) - dy*(dy*np.cos(phi)*np.cos(theta) + dz*(np.sin(phi)*np.cos(psi) - np.sin(psi)*np.sin(theta)*np.cos(phi)))))*np.sin(theta)) - 2*self.T*self.dNoz*(P - 1)*np.sin(gy)*np.cos(gx) + 2*dIyy*(dpsi*np.sin(phi)*np.cos(theta) + dtheta*np.cos(phi)))*np.sin(phi)/2)/(Iyy*Izz**2*np.cos(theta))
-        
-        return [ground_dx, ground_dy, ground_dz, ddx, ddy, ddz, dphi, dtheta, dpsi, ddphi, ddtheta, ddpsi, dm]
-    
+        acc = (R @ thrust_body + aero_world) / m - np.array([0.0, 0.0, self.g])
+
+        # Body-frame torques. Nozzle and centre of pressure sit on the body
+        # z axis, below the centre of mass for positive dNoz and dCoP.
+        nozzle = np.array([0.0, 0.0, -self.dNoz])
+        cop = np.array([0.0, 0.0, -self.dCoP])
+        torque = np.cross(nozzle, thrust_body) + np.cross(cop, aero_body) + np.array([0.0, 0.0, self.Tau0 * f])
+
+        inertia = m * np.array([self.l**2 / 12, self.l**2 / 12, self.r**2 / 2])
+        d_inertia = dm * np.array([self.l**2 / 12, self.l**2 / 12, self.r**2 / 2])
+        dw = (torque - d_inertia * w - np.cross(w, inertia * w)) / inertia
+
+        dq = 0.5 * quat_mul(q, [0.0, *w])
+
+        return [dx, dy, dz, *acc, *dq, *dw, dm]

@@ -211,19 +211,6 @@ def vehicle_info(config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _quaternion_zyx(phi: float, theta: float, psi: float) -> list[float]:
-    """Return [w, x, y, z] for Rz(psi) Ry(theta) Rx(phi)."""
-    cr, sr = math.cos(phi / 2.0), math.sin(phi / 2.0)
-    cp, sp = math.cos(theta / 2.0), math.sin(theta / 2.0)
-    cy, sy = math.cos(psi / 2.0), math.sin(psi / 2.0)
-    return [
-        cr * cp * cy + sr * sp * sy,
-        sr * cp * cy - cr * sp * sy,
-        cr * sp * cy + sr * cp * sy,
-        cr * cp * sy - sr * sp * cy,
-    ]
-
-
 def _phase(t: float, controller: dict[str, Any]) -> str:
     if t < controller["Ti"]:
         return "ASCENT"
@@ -246,8 +233,9 @@ def run_simulation(config: dict[str, Any]) -> dict[str, Any]:
     try:
         import numpy as np
         from controls.halo_controls import Controls
-        from runner.halo_runner import Runner
+        from runner.halo_runner import Runner, initial_state
         from simulation.halo_sim import RocketSim
+        from simulation.quat import quat_to_euler_zyx
     except ImportError as exc:
         raise RuntimeError(
             f"RocketSim dependency is missing ({exc.name}). Install numpy, scipy, matplotlib, and control in this Python environment."
@@ -316,7 +304,7 @@ def run_simulation(config: dict[str, Any]) -> dict[str, Any]:
     # Include the exact launch condition and initial control in the playback.
     if raw_t[0] > 1e-9:
         raw_t = np.concatenate(([0.0], raw_t))
-        launch_state = np.asarray([*kinematics, rocket["m0"]], dtype=float)
+        launch_state = np.asarray(initial_state(kinematics, rocket["m0"]), dtype=float)
         raw_states = np.column_stack((launch_state, raw_states))
         raw_controls = np.vstack((np.zeros(4), raw_controls))
 
@@ -324,9 +312,9 @@ def run_simulation(config: dict[str, Any]) -> dict[str, Any]:
     frame_count = min(MAX_PLAYBACK_FRAMES, max(2, int(math.ceil(duration * PLAYBACK_HZ)) + 1))
     playback_t = np.linspace(0.0, duration, frame_count)
     states = np.vstack([np.interp(playback_t, raw_t, row) for row in raw_states])
-    # Avoid drawing a full revolution backwards if an Euler angle crosses +/-pi.
-    for index in (6, 7, 8):
-        states[index] = np.interp(playback_t, raw_t, np.unwrap(raw_states[index]))
+    # Componentwise interpolation of a continuous quaternion path, then
+    # renormalize (nlerp). Playback frames are close enough for this.
+    states[6:10] /= np.linalg.norm(states[6:10], axis=0)
     commands = np.vstack([np.interp(playback_t, raw_t, raw_controls[:, index]) for index in range(4)])
 
     frames = []
@@ -339,10 +327,10 @@ def run_simulation(config: dict[str, Any]) -> dict[str, Any]:
             "t": round(float(t_value), 4),
             "position": _rounded(state[0:3]),
             "velocity": _rounded(state[3:6]),
-            "quaternion": _rounded(_quaternion_zyx(*state[6:9])),
-            "euler_deg": _rounded(state[6:9] * rad_to_deg, 4),
-            "angular_rate_deg": _rounded(state[9:12] * rad_to_deg, 4),
-            "mass": round(float(state[12]), 5),
+            "quaternion": _rounded(state[6:10]),
+            "euler_deg": _rounded(np.array(quat_to_euler_zyx(state[6:10])) * rad_to_deg, 4),
+            "angular_rate_deg": _rounded(state[10:13] * rad_to_deg, 4),
+            "mass": round(float(state[13]), 5),
             "throttle_pct": round(100.0 * (1.0 - float(p_cut)), 3),
             "thrust": round(rocket["T"] * (1.0 - float(p_cut)), 4),
             "gimbal_deg": _rounded([gx * rad_to_deg, gy * rad_to_deg], 4),
