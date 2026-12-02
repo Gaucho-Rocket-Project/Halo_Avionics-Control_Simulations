@@ -44,7 +44,7 @@ const STATE_FIELDS = [
   ['x', 'x', 'm'], ['y', 'y', 'm'], ['z', 'z', 'm'],
   ['dx', 'ẋ', 'm/s'], ['dy', 'ẏ', 'm/s'], ['dz', 'ż', 'm/s'],
   ['phi', 'φ', 'rad'], ['theta', 'θ', 'rad'], ['psi', 'ψ', 'rad'],
-  ['dphi', 'φ̇', 'rad/s'], ['dtheta', 'θ̇', 'rad/s'], ['dpsi', 'ψ̇', 'rad/s'],
+  ['wx', 'ωx', 'rad/s'], ['wy', 'ωy', 'rad/s'], ['wz', 'ωz', 'rad/s'],
 ];
 
 const WIND_FIELDS = [
