@@ -59,6 +59,9 @@ class Runner:
             if solver.status == "failed":
                 status = 3
                 break
+            # RK45 lets |q| drift. Renormalize before the step is saved or
+            # measured; solver.f is recomputed from this state below.
+            solver.y[6:10] /= np.linalg.norm(solver.y[6:10])
 
             timestamps.append(solver.t)
             states.append(solver.y.copy())
