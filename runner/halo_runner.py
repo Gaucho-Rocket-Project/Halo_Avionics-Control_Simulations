@@ -11,7 +11,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.integrate import RK45
 
-from simulation.quat import quat_to_euler_zyx
+from simulation.quat import euler_zyx_to_quat, quat_to_euler_zyx
+
+
+def initial_state(State0, m0):
+    """User State0 (12: position, velocity, phi/theta/psi, body rates) -> plant state (14)."""
+    State0 = list(State0)
+    return [*State0[0:6], *euler_zyx_to_quat(*State0[6:9]), *State0[9:12], m0]
 
 
 def measurement_from_state(state):
@@ -33,9 +39,10 @@ class Runner:
 
     def solve(self, State0):
         if len(State0) != 12:
-            raise ValueError("State0 length should be 12, m0 is appended in halo_runner")
-        State0 = list(State0)
-        State0.append(self.sim.m0)
+            raise ValueError("State0 length should be 12: x, y, z, dx, dy, dz, phi, theta, psi, "
+                             "and body rates wx, wy, wz. halo_runner converts the angles to a "
+                             "quaternion and appends m0")
+        State0 = initial_state(State0, self.sim.m0)
        
         initial_command = [1 - (self.sim.m0 * self.sim.g / self.sim.T), 0, 0, 0]
         self.controls_cache.append([initial_command])
@@ -130,7 +137,8 @@ class Runner:
             if i != len(timestamps)-1:
                 labels = ['', '', '', '', '', '', '', '', '', '', '', '', '']
             else:
-                labels = ['x(t)', 'y(t)', 'z(t)', r'$\dot{x}(t)$', r'$\dot{y}(t)$', r'$\dot{z}(t)$', r'$\phi(t)$', r'$\theta(t)$', r'$\psi(t)$', r'$\dot{\phi}(t)$', r'$\dot{\theta}(t)$', r'$\dot{\psi}(t)$', 'm(t)']
+                labels = ['x(t)', 'y(t)', 'z(t)', r'$\dot{x}(t)$', r'$\dot{y}(t)$', r'$\dot{z}(t)$', r'$\phi(t)$', r'$\theta(t)$', r'$\psi(t)$', r'$\omega_x(t)$', r'$\omega_y(t)$', r'$\omega_z(t)$', 'm(t)']
+            angles = np.array([quat_to_euler_zyx(q) for q in np.asarray(states[i])[6:10].T]).T
 
             index_i = int(interval[0]/timestamps[0][-1] * len(timestamps[0]))
             index_f = int(interval[1]/timestamps[0][-1] * len(timestamps[0]))
@@ -142,14 +150,14 @@ class Runner:
             ax[1].plot(timestamps[i], states[i][5], label=labels[5])
 
             ax[2].set_ylabel("Angles (rad)")
-            ax[2].plot(timestamps[i], states[i][6], label=labels[6])
-            ax[2].plot(timestamps[i], states[i][7], label=labels[7])
-            ax[2].plot(timestamps[i], states[i][8], label=labels[8])
+            ax[2].plot(timestamps[i], angles[0], label=labels[6])
+            ax[2].plot(timestamps[i], angles[1], label=labels[7])
+            ax[2].plot(timestamps[i], angles[2], label=labels[8])
 
-            ax[3].set_ylabel("Angular velocity (rad/s)")
-            ax[3].plot(timestamps[i], states[i][9], label=labels[9])
-            ax[3].plot(timestamps[i], states[i][10], label=labels[10])
-            ax[3].plot(timestamps[i], states[i][11], label=labels[11])
+            ax[3].set_ylabel("Body angular rate (rad/s)")
+            ax[3].plot(timestamps[i], states[i][10], label=labels[9])
+            ax[3].plot(timestamps[i], states[i][11], label=labels[10])
+            ax[3].plot(timestamps[i], states[i][12], label=labels[11])
 
             ax[4].set_ylabel("Drift (m)")
             ax[4].plot(timestamps[i], states[i][0], label=labels[0])
@@ -160,7 +168,7 @@ class Runner:
             ax[5].plot(timestamps[i], states[i][4], label=labels[4])
 
             ax[6].set_ylabel("Mass (kg)")
-            ax[6].plot(timestamps[i], states[i][12], label=labels[12])
+            ax[6].plot(timestamps[i], states[i][13], label=labels[12])
 
         for i in range(7):
             ax[i].set_xlabel("Time (s)")
