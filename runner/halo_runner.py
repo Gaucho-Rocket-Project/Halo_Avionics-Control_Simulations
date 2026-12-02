@@ -11,6 +11,19 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.integrate import RK45
 
+from simulation.quat import quat_to_euler_zyx
+
+
+def measurement_from_state(state):
+    """Plant state (14) -> controller measurement (12).
+
+    Layout x, y, z, dx, dy, dz, phi, theta, psi, wx, wy, wz: the angles are
+    ZYX Euler angles from the quaternion, the rates are body rates, as a
+    gyro reports them.
+    """
+    phi, theta, psi = quat_to_euler_zyx(state[6:10])
+    return [*state[0:6], phi, theta, psi, *state[10:13]]
+
 
 class Runner:
     def __init__(self, controls, sim): # controls and sim are instances of RocketSim and Controls classes
@@ -30,8 +43,9 @@ class Runner:
         control_times = [0]
 
         # Kalman state is initialized from the true initial state.
-        kalman_states_x = [np.array([State0[i] for i in [0, 2, 3, 5, 7, 10]]) * np.array([1, 1, 1, 1, -1, -1])]
-        kalman_states_y = [np.array([State0[i] for i in [1, 2, 4, 5, 6, 9]]) * np.array([-1, 1, -1, 1, -1, -1])]
+        measurement0 = measurement_from_state(State0)
+        kalman_states_x = [np.array([measurement0[i] for i in [0, 2, 3, 5, 7, 10]]) * np.array([1, 1, 1, 1, -1, -1])]
+        kalman_states_y = [np.array([measurement0[i] for i in [1, 2, 4, 5, 6, 9]]) * np.array([-1, 1, -1, 1, -1, -1])]
         kalman_roll = [[0, 0]]
         kalman_cov_x = [np.zeros((6, 6))]
         kalman_cov_y = [np.zeros((6, 6))]
@@ -66,7 +80,7 @@ class Runner:
             timestamps.append(solver.t)
             states.append(solver.y.copy())
 
-            X, u = self.controls.LQR_control_algo(solver.t, solver.y, control_times[-1], self.control_states_cache[-1][-1], self.controls_cache[-1][-1])
+            X, u = self.controls.LQR_control_algo(solver.t, measurement_from_state(solver.y), control_times[-1], self.control_states_cache[-1][-1], self.controls_cache[-1][-1])
             control_times.append(X[0])
             kalman_states_x.append(X[1])
             kalman_states_y.append(X[2])
